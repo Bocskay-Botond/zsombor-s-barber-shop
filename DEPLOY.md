@@ -98,7 +98,7 @@ a Beállításoknál.
 | Adatmentés | `cd ~/zsombor-s-barber-shop && npm run backup` (a `backups/` mappába, futó szerver mellett is) |
 | Elfelejtett admin jelszó | `cd ~/zsombor-s-barber-shop && node deploy/reset-password.js` (a foglalások megmaradnak) |
 
-**Napi automatikus mentés** (egyszer kell beállítani, minden hajnali 3-kor fut):
+**Napi automatikus mentés** (egyszer kell beállítani, naponta egyszer fut, a VM órája szerint 3:00-kor):
 
 ```bash
 (crontab -l 2>/dev/null; echo "0 3 * * * cd $HOME/zsombor-s-barber-shop && /usr/bin/node deploy/backup.js") | crontab -
