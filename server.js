@@ -1,3 +1,6 @@
+// The VM's clock zone is UTC by default; every "today"/"now" below means the shop's wall clock.
+process.env.TZ = 'Europe/Budapest';
+
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
@@ -84,16 +87,24 @@ function rateLimiter({ windowMs, max, message }) {
 }
 const loginLimiter = rateLimiter({ windowMs: 15 * 60 * 1000, max: 10, message: 'Túl sok bejelentkezési kísérlet. Próbáld újra 15 perc múlva.' });
 const bookingLimiter = rateLimiter({ windowMs: 10 * 60 * 1000, max: 6, message: 'Túl sok foglalási kísérlet. Próbáld újra később.' });
+// Without a daily cap, 6 per 10 minutes lets one IP fill the whole 120-day calendar in under a day.
+const dailyBookingLimiter = rateLimiter({ windowMs: 24 * 60 * 60 * 1000, max: 30, message: 'Túl sok foglalási kísérlet. Próbáld újra holnap.' });
 const availabilityLimiter = rateLimiter({ windowMs: 60 * 1000, max: 60, message: 'Túl sok kérés. Lassíts egy kicsit.' });
 
 // ─── Auth Middleware ──────────────────────────────────────────────────────────
+// The password hash is part of the signing key, so changing the password revokes every earlier token.
+const tokenKey = user => JWT_SECRET + user.password_hash;
+const signToken = user => jwt.sign({ id: user.id, username: user.username }, tokenKey(user), { expiresIn: '8h' });
+const getAdmin = id => db.prepare('SELECT * FROM admin_users WHERE id = ?').get(id);
+
 function requireAuth(req, res, next) {
   const auth = req.headers.authorization;
   if (!auth || !auth.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Nincs bejelentkezve' });
   }
   try {
-    req.user = jwt.verify(auth.slice(7), JWT_SECRET);
+    const token = auth.slice(7);
+    req.user = jwt.verify(token, tokenKey(getAdmin(jwt.decode(token).id)));
     next();
   } catch {
     return res.status(401).json({ error: 'Érvénytelen token' });
@@ -143,6 +154,23 @@ function getDayOfWeek(dateStr) {
   return jsDay === 0 ? 6 : jsDay - 1;
 }
 
+// Bookings that hold their time on a day (anything not rejected).
+function getActiveBookings(dateStr) {
+  return db.prepare(`
+    SELECT b.booking_time, s.duration_minutes
+    FROM bookings b
+    JOIN services s ON s.id = b.service_id
+    WHERE b.booking_date = ? AND b.status != 'rejected'
+  `).all(dateStr);
+}
+
+function overlapsAny(bookings, start, end) {
+  return bookings.some(b => {
+    const bStart = timeToMinutes(b.booking_time);
+    return start < bStart + b.duration_minutes && end > bStart;
+  });
+}
+
 function getAvailableSlots(dateStr, serviceId) {
   // Never offer slots for past days.
   if (dateStr < localDateStr()) return [];
@@ -167,29 +195,12 @@ function getAvailableSlots(dateStr, serviceId) {
   const endMin = timeToMinutes(wh.end_time);
   if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) return [];
 
-  // Fetch booked slots for this day (anything not rejected blocks the time)
-  const bookedSlots = db.prepare(`
-    SELECT b.booking_time, s.duration_minutes
-    FROM bookings b
-    JOIN services s ON s.id = b.service_id
-    WHERE b.booking_date = ? AND b.status != 'rejected'
-  `).all(dateStr);
-
+  const bookedSlots = getActiveBookings(dateStr);
   const cutoff = dateStr === localDateStr() ? nowMinutes() : -1; // hide past times today
 
   const slots = [];
   for (let slotStart = startMin; slotStart + serviceDuration <= endMin; slotStart += slotDurationMin) {
-    const slotEnd = slotStart + serviceDuration;
-    let blocked = slotStart <= cutoff;
-
-    if (!blocked) {
-      for (const booked of bookedSlots) {
-        const bStart = timeToMinutes(booked.booking_time);
-        const bEnd = bStart + booked.duration_minutes;
-        if (slotStart < bEnd && slotEnd > bStart) { blocked = true; break; } // overlap
-      }
-    }
-
+    const blocked = slotStart <= cutoff || overlapsAny(bookedSlots, slotStart, slotStart + serviceDuration);
     slots.push({ time: minutesToTime(slotStart), available: !blocked });
   }
 
@@ -237,7 +248,7 @@ app.get('/api/week-availability', availabilityLimiter, (req, res) => {
   res.json(result);
 });
 
-app.post('/api/bookings', bookingLimiter, (req, res) => {
+app.post('/api/bookings', bookingLimiter, dailyBookingLimiter, (req, res) => {
   const body = req.body || {};
   const guest_name = typeof body.guest_name === 'string' ? body.guest_name.trim() : '';
   const email = typeof body.email === 'string' ? body.email.trim() : '';
@@ -325,8 +336,7 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     return res.status(401).json({ error: 'Hibás felhasználónév vagy jelszó' });
   }
 
-  const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: '8h' });
-  res.json({ token, username: user.username });
+  res.json({ token: signToken(user), username: user.username });
 });
 
 // ─── Admin Routes ─────────────────────────────────────────────────────────────
@@ -353,16 +363,19 @@ app.put('/api/admin/bookings/:id/status', requireAuth, (req, res) => {
   if (!['pending', 'confirmed', 'rejected'].includes(status)) {
     return res.status(400).json({ error: 'Érvénytelen státusz' });
   }
-  let result;
-  try {
-    result = db.prepare('UPDATE bookings SET status = ? WHERE id = ?').run(status, req.params.id);
-  } catch (e) {
-    if (e && e.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+  const booking = db.prepare(`
+    SELECT b.*, s.duration_minutes FROM bookings b JOIN services s ON s.id = b.service_id WHERE b.id = ?
+  `).get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Nem található' });
+
+  // A rejected booking gave its time back; it may have been taken since, even with a different start.
+  if (booking.status === 'rejected' && status !== 'rejected') {
+    const start = timeToMinutes(booking.booking_time);
+    if (overlapsAny(getActiveBookings(booking.booking_date), start, start + booking.duration_minutes)) {
       return res.status(409).json({ error: 'Erre az időpontra már van aktív foglalás.' });
     }
-    throw e;
   }
-  if (result.changes === 0) return res.status(404).json({ error: 'Nem található' });
+  db.prepare('UPDATE bookings SET status = ? WHERE id = ?').run(status, booking.id);
   res.json({ success: true });
 });
 
@@ -483,13 +496,13 @@ app.put('/api/admin/password', requireAuth, (req, res) => {
   if (!current_password || typeof new_password !== 'string' || new_password.length < 8) {
     return res.status(400).json({ error: 'Az új jelszó legalább 8 karakter legyen.' });
   }
-  const user = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(req.user.id);
+  const user = getAdmin(req.user.id);
   if (!user || !bcrypt.compareSync(current_password, user.password_hash)) {
-    return res.status(401).json({ error: 'Hibás jelenlegi jelszó' });
+    return res.status(400).json({ error: 'Hibás jelenlegi jelszó' }); // not 401: the UI treats that as an expired session
   }
   db.prepare('UPDATE admin_users SET password_hash = ? WHERE id = ?')
     .run(bcrypt.hashSync(new_password, 10), req.user.id);
-  res.json({ success: true });
+  res.json({ success: true, token: signToken(getAdmin(req.user.id)) });
 });
 
 // Admin: Stats
@@ -534,6 +547,8 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Szerverhiba.' });
 });
 
-app.listen(PORT, () => {
+// Behind a proxy only the proxy may reach the port: a direct client could spoof X-Forwarded-For
+// and get around the rate limits.
+app.listen(PORT, process.env.TRUST_PROXY === 'true' ? '127.0.0.1' : undefined, () => {
   console.log(`Zsombor's Barber Shop szerver fut: http://localhost:${PORT}`);
 });

@@ -37,10 +37,9 @@ alap-szolgáltatásokkal és munkaidővel, és **generálódik egy admin fiók**
 ================================================================
 ```
 
-> ⚠️ Jegyezd fel ezt a jelszót — később már nem jelenik meg. Ha elveszett, állítsd le a
-> szervert és töröld mindhárom adatbázis-fájlt: `barber.db`, `barber.db-wal`, `barber.db-shm`
-> (új adatbázis és új jelszó jön létre), vagy állíts be újat az `ADMIN_PASSWORD` változóval
-> egy friss adatbázishoz.
+> ⚠️ Jegyezd fel ezt a jelszót — később már nem jelenik meg. Ha elveszett:
+> `node deploy/reset-password.js` új jelszót ad, a foglalások megmaradnak. Az adatbázis-fájlokat
+> ne töröld: azzal minden foglalás elveszne.
 
 ## Oldalak
 
@@ -59,7 +58,7 @@ Lásd [`.env.example`](.env.example). Beállíthatók `.env` fájlban vagy a hos
 | `PORT` | A port, amin a szerver figyel (alap: 3000) |
 | `JWT_SECRET` | **Éles üzemben kötelező.** A login tokenek aláírókulcsa. Ha nincs megadva, az app generál egyet a `.jwtsecret` fájlba. |
 | `ADMIN_PASSWORD` | Opcionális kezdő admin jelszó az első indításhoz (min. 6 karakter). |
-| `TRUST_PROXY` | `true`, ha reverse proxy mögött fut (helyes kliens-IP a rate-limithez). |
+| `TRUST_PROXY` | `true`, ha reverse proxy mögött fut (helyes kliens-IP a rate-limithez). Ilyenkor a szerver csak a 127.0.0.1-en figyel. |
 
 ---
 
@@ -75,8 +74,9 @@ Mielőtt az ügyfél éles forgalomban használja:
 3. **HTTPS** — az alkalmazást reverse proxy (nginx, Caddy, Cloudflare, stb.) mögött,
    TLS-sel futtasd. A bejelentkezés tokent ad vissza, amit titkosított csatornán kell
    küldeni. Proxy mögött állítsd `TRUST_PROXY=true`-ra.
-4. **Adatmentés** — az összes adat a `barber.db` fájlban van. Rendszeres mentés =
-   a fájl másolása (a `barber.db-wal`/`-shm` fájlokkal együtt, vagy leállított szervernél).
+4. **Adatmentés** — `npm run backup` (futó szerver mellett is) a `backups/` mappába ment, az
+   utolsó 30 mentést tartja meg. A `barber.db` puszta másolása nem elég, mert a friss adatok a
+   `barber.db-wal` fájlban vannak. Napi időzítés és visszaállítás: [`DEPLOY.md`](DEPLOY.md).
 5. **Üzlet adatai** — töltsd ki a valós nevet, címet, telefonszámot és szolgáltatásokat
    az admin Beállítások / Szolgáltatások / Munkaidő menükben.
 
@@ -91,7 +91,7 @@ service-t, Caddy konfigot és egy `setup.sh` telepítőt tartalmaz.
 - **XSS:** minden felhasználói adat escape-elve renderelődik; szigorú Content-Security-Policy.
 - **Input-validáció:** szerveroldali ellenőrzés minden végponton (email-formátum, hossz-
   limitek, dátum/idő formátum, múltbeli időpont tiltása, max. 120 nappal előre foglalás), 64 kB kérés-limit.
-- **Foglalás-spam ellen:** rate-limit a foglalásra (6/10 perc/IP) és a naptár-lekérdezésre (60/perc/IP);
+- **Foglalás-spam ellen:** rate-limit a foglalásra (6/10 perc és 30/nap IP-nként) és a naptár-lekérdezésre (60/perc/IP);
   a dupla-foglalást adatbázis-szintű UNIQUE index is megakadályozza.
 - **HTTP fejlécek:** `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, CSP.
 

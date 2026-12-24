@@ -95,7 +95,27 @@ a Beállításoknál.
 | Logok | `journalctl -u zsombor-barber -f` |
 | Újraindítás | `sudo systemctl restart zsombor-barber` |
 | Frissítés (új kód) | `cd ~/zsombor-s-barber-shop && git pull && npm install --omit=dev && sudo systemctl restart zsombor-barber` |
-| Adatmentés | másold le a `barber.db`, `barber.db-wal`, `barber.db-shm` fájlokat |
+| Adatmentés | `cd ~/zsombor-s-barber-shop && npm run backup` (a `backups/` mappába, futó szerver mellett is) |
+| Elfelejtett admin jelszó | `cd ~/zsombor-s-barber-shop && node deploy/reset-password.js` (a foglalások megmaradnak) |
+
+**Napi automatikus mentés** (egyszer kell beállítani, minden hajnali 3-kor fut):
+
+```bash
+(crontab -l 2>/dev/null; echo "0 3 * * * cd $HOME/zsombor-s-barber-shop && /usr/bin/node deploy/backup.js") | crontab -
+```
+
+Ez a VM lemezére ment. Időnként töltsd le a legfrissebbet a saját gépedre is, mert ha a VM elvész,
+a mentések is vele vesznek: `scp "ubuntu@<VM_PUBLIC_IP>:zsombor-s-barber-shop/backups/*.db" .`
+
+**Visszaállítás mentésből:**
+
+```bash
+cd ~/zsombor-s-barber-shop
+sudo systemctl stop zsombor-barber
+mkdir -p ~/regi-db && mv barber.db* ~/regi-db/
+cp backups/<a-választott-mentés>.db barber.db
+sudo systemctl start zsombor-barber
+```
 
 ## Hibakeresés
 

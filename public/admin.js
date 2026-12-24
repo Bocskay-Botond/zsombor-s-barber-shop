@@ -1,5 +1,5 @@
 /* ── Auth Guard ───────────────────────────────────────────────────────────── */
-const token = localStorage.getItem('bb_token');
+let token = localStorage.getItem('bb_token');
 if (!token) window.location.href = '/login';
 document.getElementById('admin-username').textContent = localStorage.getItem('bb_user') || 'admin';
 
@@ -185,8 +185,9 @@ document.getElementById('bookings-tbody').addEventListener('click', async e => {
     showToast('Foglalás törölve.', 'success');
   } else {
     const status = action === 'confirm' ? 'confirmed' : 'rejected';
-    await api('PUT', `/api/admin/bookings/${id}/status`, { status });
-    showToast(action === 'confirm' ? 'Foglalás megerősítve!' : 'Foglalás elutasítva.', 'success');
+    const r = await api('PUT', `/api/admin/bookings/${id}/status`, { status });
+    if (r.ok) showToast(action === 'confirm' ? 'Foglalás megerősítve!' : 'Foglalás elutasítva.', 'success');
+    else showToast((await r.json()).error || 'Hiba történt.', 'error');
   }
 
   loadBookings();
@@ -375,6 +376,8 @@ document.getElementById('save-password-btn').addEventListener('click', async () 
   const r = await api('PUT', '/api/admin/password', { current_password: curPass, new_password: newPass });
   const d = await r.json();
   if (r.ok) {
+    token = d.token; // a csere minden korábbi tokent érvénytelenít
+    localStorage.setItem('bb_token', token);
     showToast('Jelszó sikeresen módosítva!', 'success');
     document.getElementById('s-cur-pass').value = '';
     document.getElementById('s-new-pass').value = '';
