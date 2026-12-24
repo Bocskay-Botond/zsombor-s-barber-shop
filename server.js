@@ -43,7 +43,8 @@ const JWT_SECRET = loadJwtSecret();
 // for rate limiting without letting direct clients spoof X-Forwarded-For).
 app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 1 : false);
 app.disable('x-powered-by');
-app.use(express.json({ limit: '64kb' }));
+// inflate: false — our pages never send compressed bodies, and a crafted one could crash body-parser <= 1.20.8.
+app.use(express.json({ limit: '64kb', inflate: false }));
 
 // ─── Security headers + CSP ─────────────────────────────────────────────────--
 app.use((req, res, next) => {
@@ -543,6 +544,7 @@ app.get('/login', (req, res) => res.sendFile(path.join(__dirname, 'public', 'log
 app.use((err, req, res, next) => {
   if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Túl nagy kérés.' });
   if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Hibás JSON.' });
+  if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: 'Hibás kérés.' });
   console.error(err);
   res.status(500).json({ error: 'Szerverhiba.' });
 });

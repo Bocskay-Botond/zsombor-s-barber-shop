@@ -5,8 +5,10 @@ const assert = require('node:assert/strict');
 const { fork, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 const ROOT = path.join(__dirname, '..');
 const BASE = 'http://127.0.0.1:8799';
@@ -43,6 +45,20 @@ async function start(t, env = {}) {
     advance: async ms => { child.send(ms); await once(child, 'message'); }
   };
 }
+
+test('hibás tömörített kérés nem állítja le a szervert', async t => {
+  const s = await start(t);
+  const status = await new Promise((resolve, reject) => {
+    const req = http.request(BASE + '/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' } },
+      res => { res.resume(); resolve(res.statusCode); });
+    req.on('error', reject);
+    req.write(Buffer.concat([zlib.gzipSync('{}'), Buffer.alloc(8)]));
+    setTimeout(() => req.end('szemét a tömörített adat után'), 100);
+  });
+  assert.equal(status, 415);
+  await new Promise(r => setTimeout(r, 300)); // a régi kód a válasz után omlott össze
+  assert.equal((await s.call('GET', '/api/services')).status, 200);
+});
 
 test('UTC-s szerveren is budapesti idő szerint múlt el egy időpont', async t => {
   const s = await start(t);
